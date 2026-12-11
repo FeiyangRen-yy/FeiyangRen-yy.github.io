@@ -57,7 +57,7 @@ a, button, [role="button"], .region-btn {
 }
 
 .activity-map-tiles {
-    filter: saturate(0.78) contrast(1.04) brightness(0.98);
+    /* no CSS filter here: it forces per-frame repaints and makes zoom animation stutter */
 }
 
 .leaflet-control-zoom {

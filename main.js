@@ -149,16 +149,21 @@ function initActivityMap(sport) {
         attributionControl: true,
         preferCanvas: true,
         zoomAnimation: true,
-        fadeAnimation: true
+        fadeAnimation: true,
+        markerZoomAnimation: false,
+        zoomSnap: 1,
+        wheelDebounceTime: 60,
+        wheelPxPerZoomLevel: 90
     }).setView(mapCenter, 11);
 
     L.control.zoom({ position: 'topright' }).addTo(ctx.map);
-    L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
-        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> | &copy; <a href="https://carto.com/attributions">CARTO</a>',
-        subdomains: 'abcd',
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
+        attribution: 'Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ',
         maxZoom: 19,
-        tileSize: 512,
-        zoomOffset: -1,
+        maxNativeZoom: 16,
+        keepBuffer: 4,
+        updateWhenZooming: false,
+        updateWhenIdle: false,
         className: 'activity-map-tiles'
     }).addTo(ctx.map);
 
@@ -166,8 +171,7 @@ function initActivityMap(sport) {
         if (ctx.mediaUpdateTimeout) clearTimeout(ctx.mediaUpdateTimeout);
         ctx.mediaUpdateTimeout = setTimeout(() => updateMediaForCurrentView(ctx), 300);
     };
-    ctx.map.on('move drag zoom', debouncedUpdate);
-    ctx.map.on('moveend dragend zoomend', () => updateMediaForCurrentView(ctx));
+    ctx.map.on('moveend zoomend', debouncedUpdate);
     ctx.map.on('click', () => updateMediaForCurrentView(ctx));
     ctx.map.on('zoomend', () => syncHeatLayerToView(ctx));
 
@@ -443,12 +447,35 @@ function routeIntersectsBounds(ctx, layer, bounds) {
     return false;
 }
 
+function getRouteRegion(layer) {
+    if (layer._regionName !== undefined) return layer._regionName;
+    const points = layer.getLatLngs();
+    let name = null;
+    if (points.length) {
+        const mid = points[Math.floor(points.length / 2)];
+        const avgLat = points.reduce((sum, p) => sum + p.lat, 0) / points.length;
+        const avgLng = points.reduce((sum, p) => sum + p.lng, 0) / points.length;
+        const candidates = [[mid.lat, mid.lng], [avgLat, avgLng]];
+        outer: for (const [lat, lng] of candidates) {
+            for (const [regionName, region] of Object.entries(REGIONS)) {
+                if (isPointInRegion(lat, lng, region)) { name = regionName; break outer; }
+            }
+        }
+    }
+    layer._regionName = name;
+    return name;
+}
+
 function updateMediaForCurrentView(ctx) {
     if (!ctx.map || Date.now() < ctx.skipMediaUpdateUntil) return;
     const bounds = ctx.map.getBounds();
     const zoom = ctx.map.getZoom();
-    const region = getCurrentRegion(bounds);
-    const isOverallView = !region || zoom < 9;
+    const selected = ctx.currentRegionName && ctx.currentRegionName !== 'All' ? ctx.currentRegionName : null;
+    const selectedBounds = selected ? L.latLngBounds(REGIONS[selected].bounds) : null;
+    // A region tab stays authoritative while the view still overlaps that region.
+    const tabRegion = selected && bounds.intersects(selectedBounds) ? selected : null;
+    const region = tabRegion || getCurrentRegion(bounds);
+    const isOverallView = !tabRegion && (!region || zoom < 9);
     const routesInView = [];
     ctx.routeLayers.forEach(layer => {
         if (layer.activityId && routeIntersectsBounds(ctx, layer, bounds)) {
@@ -480,6 +507,12 @@ function updateMediaForCurrentView(ctx) {
     };
     if (!isOverallView && zoom >= 10 && routesInView.length) {
         routesInView.forEach(addActivityMedia);
+    }
+    if (!media.length && tabRegion) {
+        // Media from the routes that actually lie in the selected region.
+        ctx.routeLayers.forEach(layer => {
+            if (layer.activityId && getRouteRegion(layer) === tabRegion) addActivityMedia(layer.activityId);
+        });
     }
     if (!media.length && region) addFiles(sportRegions[region], region);
     if (isOverallView) ['Asia', 'US', 'UK', 'Europe'].forEach(name => addFiles(sportRegions[name], name));
